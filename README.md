@@ -33,48 +33,121 @@ Ollama 是一个轻量级本地大模型运行框架:统一的模型管理(pull/
 
 ## 编译
 
-前置条件:Linux x86_64 + docker(Go 二进制构建);引擎构建另需 Mars HTHPCC SDK(`/opt/hpcc` + cu-bridge)与 cmake/ninja;完整环境与脚本说明见 [AGENTS.md](AGENTS.md)。
+大多数用户直接用 Release 的预编译包即可(见下方「运行」)。只有需要自行构建时才执行本节。
+
+前置条件:Linux x86_64;构建 Go 二进制需要 docker,构建引擎 payload 需要 Mars HTHPCC SDK(`/opt/hpcc`,含 cu-bridge)、cmake 与 ninja。
 
 ```bash
-bash mars/build-go.sh        # Go 编排层二进制(ubuntu:22.04 容器内构建,glibc 2.35 对齐目标机)→ dist/ollama
-bash mars/build-payload.sh   # 引擎 payload:构建 llama.cpp-mars(GGML_BACKEND_DL=ON)并组装 lib/ollama 布局
+bash mars/build-go.sh        # 构建 ollama 二进制,输出 dist/ollama
+bash mars/build-payload.sh   # 构建引擎并组装 lib/ollama 目录
 ```
+
+完整环境说明见 [AGENTS.md](AGENTS.md)。
 
 ## 验证
 
+在 Mars GPU 机器上执行:
+
 ```bash
-<PREFIX>/bin/ollama gpu-discover --lib-dir <PREFIX>/lib/ollama --lib-dir <PREFIX>/lib/ollama/hpcc
+cd ~/ollama-mars
+source env.sh
+bin/ollama gpu-discover --lib-dir lib/ollama --lib-dir lib/ollama/hpcc
 ```
 
-测试条件:Mars GPU 真卡。门禁:GPU 发现(设备枚举 + 显存)、`ollama create` 本地 GGUF 导入、`/api/generate` 与 `/v1/chat/completions` 生成、性能基线;逐项数据见 [AGENTS.md](AGENTS.md)。
+正常情况下会列出 2 个 Mars GPU(含显存信息)。逐项门禁数据见 [AGENTS.md](AGENTS.md)。
 
 ## 运行
 
+以下所有命令假设安装目录为 `~/ollama-mars`(解压预编译包后就是这个目录)。先做一次性环境配置:
+
 ```bash
-# 启动服务(运行时库路径须含 payload 与 HPCC SDK)
-export LD_LIBRARY_PATH=<PREFIX>/lib/ollama:<PREFIX>/lib/ollama/hpcc:/opt/hpcc/lib:/opt/hpcc/ompi/lib
-export OLLAMA_MODELS=<模型仓库目录>
-<PREFIX>/bin/ollama serve &
-
-# 离线导入本地 GGUF 模型
-printf 'FROM /path/to/model-Q4_K_M.gguf\n' > Modelfile
-<PREFIX>/bin/ollama create mymodel -f Modelfile
-
-# 原生 API
-curl http://127.0.0.1:11434/api/generate -d '{"model":"mymodel","prompt":"The capital of France is","stream":false}'
-
-# OpenAI 兼容接口
-curl http://127.0.0.1:11434/v1/chat/completions -H "Content-Type: application/json" \
-  -d '{"model":"mymodel","messages":[{"role":"user","content":"hello"}]}'
+cd ~/ollama-mars
+source env.sh          # 设置 LD_LIBRARY_PATH、OLLAMA_MODELS 等;新终端都需 source 一次
 ```
 
-- Demo 案例:Qwen3.5-2B Q4_K_M 全链路(create → 生成 → OpenAI API),thinking 模型可经 `chat_template_kwargs` 控制思考输出
-- 模型:GGUF 模型(选型与量化档位见 llama.cpp-mars 仓的 MODEL-GUIDE.md)
-- 性能:真卡实测生成约 90 t/s 量级(Qwen3.5-2B Q4_K_M,与 llama-server 直跑相当)
+**启动服务**(保持终端运行,或放到后台):
+
+```bash
+~/ollama-mars/bin/ollama serve
+```
+
+**导入模型**(离线环境:从本地 GGUF 文件导入,不需要联网):
+
+```bash
+cat > ~/ollama-mars/Modelfile <<'EOF'
+FROM /path/to/Qwen3.5-2B-Q4_K_M.gguf
+EOF
+~/ollama-mars/bin/ollama create mymodel -f ~/ollama-mars/Modelfile
+```
+
+**调用服务**——两种方式任选:
+
+```bash
+# Ollama 原生 API
+curl http://127.0.0.1:11434/api/generate \
+  -d '{"model":"mymodel","prompt":"你好","stream":false}'
+
+# OpenAI 兼容 API(可直接用 OpenAI SDK,base_url 填 http://127.0.0.1:11434/v1)
+curl http://127.0.0.1:11434/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"mymodel","messages":[{"role":"user","content":"你好"}]}'
+```
+
+### 环境变量
+
+`env.sh` 已设置前三项;其余按需在启动 `serve` 前导出。
+
+| 变量 | 作用 | 示例 |
+|---|---|---|
+| `LD_LIBRARY_PATH` | 运行时库路径,必须含 payload 与 SDK 目录 | `~/ollama-mars/lib/ollama:~/ollama-mars/lib/ollama/hpcc:/opt/hpcc/lib` |
+| `OLLAMA_MODELS` | 模型仓库目录(weights/manifests 存放位置) | `~/ollama-mars/models` |
+| `OLLAMA_HOST` | 服务监听地址,默认 `127.0.0.1:11434` | `0.0.0.0:11434`(允许其他机器访问) |
+| `OLLAMA_FLASH_ATTENTION` | 强制开启 FlashAttention;不设置时因后端名为 HPCC 不会自动开启 | `1` |
+| `OLLAMA_CONTEXT_LENGTH` | 默认上下文长度,不设置时按显存自动推算(可能过大) | `8192` |
+| `OLLAMA_NUM_PARALLEL` | 并发请求数 | `4` |
+| `OLLAMA_KEEP_ALIVE` | 模型在显存中的保留时间 | `10m` |
+| `OLLAMA_REMOTES` | 允许访问的远程模型主机,默认 `ollama.com` | 保持默认即可 |
+| `GGML_CUDA_DISABLE_GRAPHS` | 关闭 CUDA graphs(默认已启用) | `1` |
+| `GGML_CUDA_GRAPH_DEBUG` | 输出 CUDA graphs 调试日志(需配合 `-v`) | `1` |
+
+### 性能选项
+
+**CUDA graphs(默认启用)**:无需配置。实测 Qwen3.5-2B tg128 由 87.69 提升到 90.81 t/s(+3.6%)。如需关闭:
+
+```bash
+GGML_CUDA_DISABLE_GRAPHS=1 ~/ollama-mars/bin/ollama serve
+```
+
+**MTP 投机解码(自投机,无需额外 draft 模型)**:请求时带 `draft_num_predict`。注意必须同时限制 `num_ctx`——否则按显存自动推算的上下文过大,MTP 需要双份 KV cache 会导致显存不足:
+
+```bash
+curl http://127.0.0.1:11434/api/generate -d '{
+  "model": "mymodel",
+  "prompt": "The capital of France is",
+  "stream": false,
+  "options": {"num_ctx": 8192, "draft_num_predict": 3}
+}'
+```
+
+实测 Qwen4-35B-A3B Q4_K_M:tg 由 33.34 提升到 44.34 t/s(+33%)。仅对带 MTP 权重的模型有效(如 Qwen4-35B-A3B)。
+
+### 关于 `ollama pull`
+
+`ollama pull` 需要从 `registry.ollama.ai` 下载模型。在**离线或无外网访问该域名**的环境会失败,典型报错:
+
+```
+Error: pull model manifest: Get "https://registry.ollama.ai/v2/...": dial tcp ...: i/o timeout
+```
+
+这不是移植缺陷,而是网络不可达。离线环境请用上面的 `ollama create` 从本地 GGUF 导入。如果部署在有外网的环境,`pull` 可正常使用;如需访问私有 registry,使用全限定模型名(`<host>/<namespace>/<model>:<tag>`)。
+
+### 模型选择
+
+模型必须是 GGUF 格式。量化档位推荐 Q4_K_M(体积约为 f16 的 30%,质量与体积平衡点);显存充裕可选 Q8_0/Q6_K,紧张可选 IQ4_XS/Q3_K_M。详见 llama.cpp-mars 仓的 MODEL-GUIDE.md。
 
 ## Release 情况
 
-各版本以 tag 发布(源码 release);见 [Releases](../../releases) 页。许可与引用:见 [LICENSE](LICENSE)(MIT);Ollama 与 llama.cpp 均为 MIT 许可开源项目。
+各版本以 tag 发布,Release 提供预编译包 `ollama-mars-v<版本>-hpcc<SDK>-linux-x86_64.tar.gz`(解压后即 `~/ollama-mars` 目录结构);见 [Releases](../../releases) 页。许可与引用:见 [LICENSE](LICENSE)(MIT);Ollama 与 llama.cpp 均为 MIT 许可开源项目。
 
 ## Disclaimer / 免责声明
 

@@ -143,3 +143,46 @@ passed (not modified — the port stays zero-patch):
   (macOS app bundle); build-script identifiers only.
 - `MATRIX_PASSWORD=secret` (`cmd/launch/hermes_test.go`): upstream test fixture asserting
   the launcher detects password-like env vars; placeholder value, not a credential.
+
+## Feature follow-ups (2026-12-21)
+
+### FlashAttention via environment variable
+
+Ollama's FA auto-enable is gated on `Library=="CUDA"` plus compute capability;
+the engine shim registers the backend as `HPCC`, so the gate does not trigger.
+Confirmed in source: `LlamaServerFlashAttention()` — when `OLLAMA_FLASH_ATTENTION`
+is explicitly set, it overrides the device gate entirely. So users can force FA
+with `OLLAMA_FLASH_ATTENTION=1` (engine FA is f16×f16 and verified). No source
+patch needed.
+
+### MTP passthrough (requires bounded context)
+
+`hasMTPDraft()` checks `nextn_predict_layers` via `Metadata.KeyValue()`, which
+auto-prefixes the key with the architecture — so `qwen4exp.nextn_predict_layers`
+in the GGUF is detected correctly. MTP activates when the request sets
+`options.draft_num_predict > 0`, which makes Ollama pass `--spec-type draft-mtp`
+plus `--spec-draft-backend-sampling` to llama-server.
+
+**Important**: MTP creates a second context (target + draft), doubling KV cache.
+When `num_ctx` is left unset, Ollama computes a huge default from total VRAM
+(262144 on 2 GPUs) and MTP load fails with negative memory accounting
+(`Load failed`, GPU-discovery watchdog timeout). Always set `num_ctx` explicitly
+when using MTP. Verified (Qwen4-35B-A3B Q4_K_M, num_ctx=8192):
+baseline 33.34 t/s -> MTP draft_num_predict=3 44.34 t/s (+33%); server log shows
+`statistics draft-mtp: #gen drafts=25, #acc drafts=16`.
+
+### `ollama pull` on air-gapped hosts
+
+Fails with `dial tcp registry.ollama.ai:443: i/o timeout` — DNS resolves but the
+host has no outbound access. This is a network restriction, not a port defect.
+Offline model supply is `ollama create` from local GGUF (documented in README).
+On networked hosts `pull` works normally; private registries use fully-qualified
+names (`<host>/<namespace>/<model>:<tag>`).
+
+### Prebuilt package
+
+Release asset `ollama-mars-v0.40.23-hpcc3.10.2.6-linux-x86_64.tar.gz`
+(93262082 bytes, sha256 229dbb19701bd90c6595b477384103d979698b89e1895c8c0d70a5ecd47e6049):
+extract into `~/ollama-mars` (layout `bin/`, `lib/ollama/`, `lib/ollama/hpcc/`,
+`env.sh`). `source env.sh` sets LD_LIBRARY_PATH + OLLAMA_MODELS. The Go binary
+is built inside ubuntu:22.04 (glibc 2.35).
