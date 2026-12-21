@@ -141,9 +141,30 @@ Error: pull model manifest: Get "https://registry.ollama.ai/v2/...": dial tcp ..
 
 这不是移植缺陷,而是网络不可达。离线环境请用上面的 `ollama create` 从本地 GGUF 导入。如果部署在有外网的环境,`pull` 可正常使用;如需访问私有 registry,使用全限定模型名(`<host>/<namespace>/<model>:<tag>`)。
 
-### 模型选择
+### 模型要求与下载
 
-模型必须是 GGUF 格式。量化档位推荐 Q4_K_M(体积约为 f16 的 30%,质量与体积平衡点);显存充裕可选 Q8_0/Q6_K,紧张可选 IQ4_XS/Q3_K_M。详见 llama.cpp-mars 仓的 MODEL-GUIDE.md。
+和 llama.cpp 一样,模型必须是 **GGUF 格式**。两种方式获取:
+
+- **直接下载现成 GGUF**:HF 上模型官方 `-GGUF` 仓或 unsloth/bartowski 等量化仓,下载对应量化的 `.gguf` 文件,**无需转换**,用 `ollama create` 导入即可
+- **自行转换**:只有 safetensors 权重时,需先用 `convert_hf_to_gguf.py` 转 f16 GGUF,再用 `llama-quantize` 量化(流程见 llama.cpp-mars 仓的 MODEL-GUIDE.md)
+
+> 注意:从 ollama.com registry `pull` 的模型包带私有元数据,不是本仓的标准路线(且离线环境不可达)。本仓走 HF GGUF 生态。
+
+量化档位速查(体积为相对 f16 的近似比例):
+
+| 档位 | 体积 | 质量 | 适用 |
+|---|---|---|---|
+| F16/BF16 | 100% | 无损 | 开发调试、精度对拍 |
+| Q8_0 | ~53% | ≈无损 | 显存充裕 |
+| Q6_K | ~41% | 近无损 | 高质量要求 |
+| **Q4_K_M** | **~30%** | **好(平衡点)** | **部署推荐默认** |
+| IQ4_XS | ~27% | 接近 Q4_K_M | 显存紧张(需 imatrix 版) |
+| Q3_K_M | ~24% | 可用(有损) | 显存很紧 |
+| Q2_K / IQ2_XXS | ~22% / ~16% | 明显下降 | 极限压缩兜底 |
+
+- **默认选 Q4_K_M**:端到端验证档位(Qwen3.5-2B、Qwen4-35B-A3B 均以此验证)
+- 导入命令:`printf 'FROM /path/to/model-Q4_K_M.gguf\n' > Modelfile` 后 `ollama create <名称> -f Modelfile`
+- 引擎侧边界:KV cache 固定 f16(FA 仅 f16×f16);MoE 模型可叠加 MTP 加速;架构支持判断(194 种)与显存估算见 llama.cpp-mars 仓的 MODEL-GUIDE.md
 
 ## Release 情况
 
