@@ -223,7 +223,8 @@ names (`<host>/<namespace>/<model>:<tag>`).
 ### Prebuilt package
 
 Release asset `ollama-mars-v0.40.23-hpcc3.10.2.6-linux-x86_64.tar.gz`
-(93262082 bytes, sha256 229dbb19701bd90c6595b477384103d979698b89e1895c8c0d70a5ecd47e6049):
+(93260955 bytes, sha256 7b3a4e0ff631692cb6b6839bb5e871c52552cf4d01eaff3f4ac309a289c42c4a;
+includes the HPCC→CUDA discovery patch):
 extract into `~/ollama-mars` (layout `bin/`, `lib/ollama/`, `lib/ollama/hpcc/`,
 `env.sh`). `source env.sh` sets LD_LIBRARY_PATH + OLLAMA_MODELS. The Go binary
 is built inside ubuntu:22.04 (glibc 2.35).
