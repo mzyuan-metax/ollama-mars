@@ -27,12 +27,13 @@ Ollama 是一个轻量级本地大模型运行框架:统一的模型管理(pull/
 - 引擎侧限制继承自 llama.cpp-mars:FlashAttention 仅 f16×f16 KV、KV cache 固定 f16、无 VMM/NCCL
 - FlashAttention 不会自动开启(后端上报算力为 0),需 `OLLAMA_FLASH_ATTENTION=1` 手动开启
 - MTP 需显式设 `num_ctx`(默认上下文过大,双份 KV cache 会显存不足)
+- `enable_thinking`/`think` 参数经 Ollama 对 GGUF 思考模型(qwen35/qwen4)不能关闭思考(上游 Ollama 限制,非移植缺陷)——模型照样思考;改用 thinking 默认 + 充足 `max_tokens`(≥512),答案在思考块后出现(详见 AGENTS.md)
 
 **分支与版本特性**:
 
 | 分支 | 版本 | 特性要点 |
 |---|---|---|
-| `main` | v0.40.23 | 当前基线:零补丁集成 + llama.cpp-mars v1.2.0 引擎(GGML_BACKEND_DL=ON) |
+| `main` | v0.40.23 | 当前基线:零补丁集成 + llama.cpp-mars b13494 引擎(v1.2.0.1,GGML_BACKEND_DL=ON) |
 
 ## 编译
 
@@ -61,12 +62,23 @@ bin/ollama gpu-discover --lib-dir lib/ollama --lib-dir lib/ollama/hpcc
 
 ## 运行
 
-以下所有命令假设安装目录为 `~/ollama-mars`(解压预编译包后就是这个目录)。先做一次性环境配置:
+预编译包有两种安装方式:
+
+**方式一：`.run` 自安装包（推荐）**——单文件，安装到 `/opt/ollama-mars`，环境变量只写入 `/etc/profile.d/ollama-mars.sh` 标记块（装完新开终端即可直接使用，卸载零残留）：
 
 ```bash
-cd ~/ollama-mars
-source env.sh          # 设置 LD_LIBRARY_PATH、OLLAMA_MODELS 等;新终端都需 source 一次
+sudo bash ollama-mars-v0.40.23-hpcc3.10.2.6-x86_64.run   # 安装（需 root）
+sudo /opt/ollama-mars/uninstall.sh                        # 卸载（清单驱动）
 ```
+
+**方式二：tar.gz 预编译包**——解压得到 `~/ollama-mars` 目录：
+
+```bash
+tar -xzf ollama-mars-v0.40.23-hpcc3.10.2.6-linux-x86_64.tar.gz -C ~/
+cd ~/ollama-mars && source env.sh   # 设置 LD_LIBRARY_PATH、OLLAMA_MODELS 等；新终端都需 source 一次
+```
+
+以下命令以方式二的 `~/ollama-mars` 为例（方式一请把路径换成 `/opt/ollama-mars`，或新开终端直接用）。先做一次性环境配置：
 
 **启动服务**(保持终端运行,或放到后台):
 
@@ -210,7 +222,11 @@ Error: pull model manifest: Get "https://registry.ollama.ai/v2/...": dial tcp ..
 
 ## Release 情况
 
-各版本以 tag 发布,Release 提供预编译包 `ollama-mars-v<版本>-hpcc<SDK>-linux-x86_64.tar.gz`(解压后即 `~/ollama-mars` 目录结构);见 [Releases](../../releases) 页。许可与引用:见 [LICENSE](LICENSE)(MIT);Ollama 与 llama.cpp 均为 MIT 许可开源项目。
+各版本以 tag 发布,Release 提供两种预编译包:
+- `ollama-mars-v<版本>-hpcc<SDK>-linux-x86_64.tar.gz`(解压后即 `~/ollama-mars` 目录结构)
+- `ollama-mars-v<版本>-hpcc<SDK>-x86_64.run`(自解压安装器,装到 `/opt/ollama-mars`)
+
+见 [Releases](../../releases) 页。许可与引用:见 [LICENSE](LICENSE)(MIT);Ollama 与 llama.cpp 均为 MIT 许可开源项目。
 
 ## Disclaimer / 免责声明
 

@@ -61,11 +61,12 @@ the CUDA code paths to Mars GPUs. Note flash-attention auto-enable still require
 (no CUDA driver), which fails the `ComputeMajor >= 6` gate. Generation verified
 unchanged (Qwen3.5-2B Q4_K_M ~90 t/s) after the patch.
 
-Version pairing: Ollama v0.40.23 pins llama.cpp `b13269`, which is an **ancestor**
-of llama.cpp v1.2.0 (the llama.cpp-mars baseline) — the engine is a strict
-superset of what the Go layer expects. (Ollama v0.40.25 pins `b13494`, 126 commits
-*newer* than v1.2.0 — that direction would expect engine features v1.2.0 lacks,
-so v0.40.23 is the correct pairing for the llama.cpp-mars v1.2.0 engine.)
+Version pairing: Ollama v0.40.23 pins llama.cpp `b13269`, an **ancestor** of the engine
+payload, so the payload is always a superset of what the Go layer expects. The payload was
+upgraded from v1.2.0 to **b13494** (llama.cpp-mars v1.2.0.1, 2026-12-22) — b13494 is newer
+than the b13269 pin, compatibility holds, and GPU discovery + generation were re-verified on
+real cards. (The mismatched direction to avoid: Ollama v0.40.25 pins b13494 and would expect
+engine features an older payload lacks.)
 
 ## Engine payload: GGML_BACKEND_DL=ON is required
 
@@ -130,6 +131,16 @@ export OLLAMA_MODELS=<models-dir>
   (no CUDA driver), so the `ComputeMajor >= 6` gate fails and FA is not
   auto-enabled even though the library is now reported as CUDA. Force it with
   `OLLAMA_FLASH_ATTENTION=1` (engine FA is f16×f16 and verified).
+- **`enable_thinking` is not honored through Ollama (upstream Ollama limitation, not a port
+  defect)**: for GGUF chat-template thinking models (qwen35/qwen4), neither `think:false`
+  nor `chat_template_kwargs.enable_thinking:false` disables thinking via Ollama v0.40.23 —
+  the model always thinks (the `reasoning` field is populated) and whether `content` appears
+  depends on whether `max_tokens` fits thinking + answer. Root cause: Ollama resolves the
+  thinking config to nil for renderer-less GGUF models and does not deliver the requested
+  `enable_thinking=false` to the engine (direct llama.cpp-server with `enable_thinking:false`
+  does disable it). Identical on the v1.2.0 and b13494 payloads. Workaround: thinking default
+  + sufficient `max_tokens` (e.g. >=512); the answer follows the thinking block. For a fast
+  no-thinking direct answer, call llama.cpp-server directly.
 - **MTP requires explicit `num_ctx`**: MTP doubles KV cache; the VRAM-derived
   default context (262144 on 2 GPUs) is too large and MTP load fails. Set
   `num_ctx` (e.g. 8192) in the request options. See "MTP passthrough" below.
@@ -220,11 +231,42 @@ Offline model supply is `ollama create` from local GGUF (documented in README).
 On networked hosts `pull` works normally; private registries use fully-qualified
 names (`<host>/<namespace>/<model>:<tag>`).
 
-### Prebuilt package
+### Prebuilt packages
 
-Release asset `ollama-mars-v0.40.23-hpcc3.10.2.6-linux-x86_64.tar.gz`
-(93260955 bytes, sha256 7b3a4e0ff631692cb6b6839bb5e871c52552cf4d01eaff3f4ac309a289c42c4a;
-includes the HPCC→CUDA discovery patch):
-extract into `~/ollama-mars` (layout `bin/`, `lib/ollama/`, `lib/ollama/hpcc/`,
-`env.sh`). `source env.sh` sets LD_LIBRARY_PATH + OLLAMA_MODELS. The Go binary
-is built inside ubuntu:22.04 (glibc 2.35).
+Release assets (tag `v0.40.23+hpcc3.10.2.6`; engine payload upgraded to b13494 /
+llama.cpp-mars v1.2.0.1 on 2026-12-22, Go binary unchanged):
+
+- `ollama-mars-v0.40.23-hpcc3.10.2.6-linux-x86_64.tar.gz`
+  (96710057 bytes, sha256 942bead7ce832b730025eb911fe4e4494f5d973ef890e5152e86bbf2efb84f62):
+  extract into `~/ollama-mars` (layout `bin/`, `lib/ollama/`, `lib/ollama/hpcc/`, `env.sh`).
+  `source env.sh` sets LD_LIBRARY_PATH + OLLAMA_MODELS.
+- `ollama-mars-v0.40.23-hpcc3.10.2.6-x86_64.run`
+  (94776667 bytes, sha256 8ae8a5d22d0e7621c81ec9097ca65534e602eb9bbb9e6c705f6d5c098e17fc1d):
+  self-extracting installer (see below).
+
+The Go binary is built inside ubuntu:22.04 (glibc 2.35).
+
+### .run self-extracting installer
+
+`mars/pack.sh` (build machine, after the payload is assembled) wraps the release tarball
+(bin/ + lib/) + generated install.sh / uninstall.sh / preflight.sh into one self-extracting
+script (`tar -cJf` payload + marker-line header `__OLLAMA_MARS_PAYLOAD__`). Output:
+`dist/ollama-mars-<version>-hpcc<SDK>-x86_64.run` (+ `.sha256`).
+
+Implements the workspace binary-package convention (mars-hpcc-dev-overview,
+references/binary-package-install.md): clean install into `/opt/ollama-mars` (bin/lib +
+env.sh + uninstall.sh + install-manifest.txt + install.log + .installed); environment only
+in the `/etc/profile.d/ollama-mars.sh` marker block (removed on uninstall); preflight checks
+driver (/opt/htdriver) + SDK (/opt/hpcc) with guidance, never auto-installs; manifest-driven
+zero-residue uninstall. Nothing is written to /opt/hpcc, /opt/htdriver, /usr/local, or
+~/.bashrc.
+
+- Install: `sudo bash ollama-mars-v0.40.23-hpcc3.10.2.6-x86_64.run`
+- Uninstall: `sudo /opt/ollama-mars/uninstall.sh`
+- Test without root: `PREFIX=<dir> PROFILE_D=<file> bash <run>`
+- Verified on real machine (2026-12-22, user-dir overrides): preflight pass, ldd
+  self-contained, `ollama --version` OK, artifacts complete, uninstall zero residue (empty
+  profile.d file deleted), reinstall idempotent, refuse-on-existing works.
+- Heredoc caveat (same class as llama.cpp-mars pack.sh): the profile.d block must
+  `export OLLAMA_MARS_HOME` before sourcing `$OLLAMA_MARS_HOME/env.sh` — a literal `$PREFIX`
+  in the block is undefined at login time.
