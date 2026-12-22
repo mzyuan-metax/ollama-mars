@@ -238,7 +238,7 @@ func nativeProbeByLibraryIndex(devices []nativeProbeDevice) map[string]map[int]n
 
 func normalizeNativeProbeLibrary(library string) string {
 	switch strings.ToLower(library) {
-	case "cuda":
+	case "cuda", "hpcc":
 		return "CUDA"
 	case "hip", "rocm":
 		return "ROCm"

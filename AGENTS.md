@@ -27,11 +27,12 @@ the full development workflow.
 Fork-specific implementation notes. The upstream instructions above still apply
 to upstream-convention builds; this section documents the Mars port.
 
-## Port approach (zero source patches)
+## Port approach (integration + one 2-line discovery patch)
 
-This is a **pure integration port** — the Ollama source tree is pristine
-(baseline v0.40.23, tag `v0.40.23`; only `.github/` CI files removed). No
-source patches are needed, because Ollama's architecture separates concerns:
+This is a **pure integration port** — the Ollama source tree is unmodified
+(baseline v0.40.23, tag `v0.40.23`; only `.github/` CI files removed and one
+2-line discovery mapping added, see below), because Ollama's architecture
+separates concerns:
 
 - The Go layer (API server, model management, scheduler, GPU discovery) contains
   **no GPU code**; it drives inference by spawning `llama-server` as a subprocess
@@ -41,7 +42,24 @@ source patches are needed, because Ollama's architecture separates concerns:
 - GPU discovery uses Ollama's **generic GGML backend probe**: it dlopens
   `libggml-base.so`/`libggml.so` and loads backend modules via
   `ggml_backend_load()` — backend-agnostic, so the Mars-built
-  `libggml-cuda.so` is discovered as a GPU device with no Ollama changes.
+  `libggml-cuda.so` is discovered as a GPU device.
+
+### The one source patch: HPCC backend reported as CUDA
+
+The engine shim registers the ggml backend as `HPCC`. Ollama's device handling
+treats only `CUDA`/`ROCm`/`Vulkan` specially (visible-device filtering,
+flash-attention gating). A 2-line change in the two library-name normalizers
+maps the `HPCC` backend name to `CUDA` so Ollama handles Mars GPUs as
+first-class CUDA devices:
+
+- `discover/native_probe_platform.go` `ggmlProbeLibraryName()`: `case "cuda", "hpcc":`
+- `discover/native_probe.go` `normalizeNativeProbeLibrary()`: `case "cuda", "hpcc":`
+
+Effect: Ollama applies CUDA visible-device filtering (`CUDA_VISIBLE_DEVICES`) and
+the CUDA code paths to Mars GPUs. Note flash-attention auto-enable still requires
+`OLLAMA_FLASH_ATTENTION=1`, because the HPCC backend reports compute capability 0
+(no CUDA driver), which fails the `ComputeMajor >= 6` gate. Generation verified
+unchanged (Qwen3.5-2B Q4_K_M ~90 t/s) after the patch.
 
 Version pairing: Ollama v0.40.23 pins llama.cpp `b13269`, which is an **ancestor**
 of llama.cpp v1.2.0 (the llama.cpp-mars baseline) — the engine is a strict
@@ -108,21 +126,21 @@ export OLLAMA_MODELS=<models-dir>
 
 ## Known issues and limitations
 
-- **Backend library name is `HPCC`, not `CUDA`**: the engine shim registers the
-  backend as `HPCC`. Ollama treats it as a generic library — discovery and
-  scheduling work, but CUDA-specific paths in Ollama do not trigger:
-  flash-attention auto-enable gating (requires library `CUDA` + compute
-  capability) and CUDA visible-device env filtering. If FA is desired, force it
-  via `OLLAMA_FLASH_ATTENTION=1` (engine FA is f16×f16 and verified) or accept
-  the engine default.
-- Multi-GPU device selection relies on Ollama's scheduler + llama-server split;
-  per-device `CUDA_VISIBLE_DEVICES`-style filtering is not applied for the
-  `HPCC` library (all devices stay visible). Single-node multi-GPU works;
-  fine-grained device pinning is a follow-up.
+- **FlashAttention auto-enable**: the HPCC backend reports compute capability 0
+  (no CUDA driver), so the `ComputeMajor >= 6` gate fails and FA is not
+  auto-enabled even though the library is now reported as CUDA. Force it with
+  `OLLAMA_FLASH_ATTENTION=1` (engine FA is f16×f16 and verified).
+- **MTP requires explicit `num_ctx`**: MTP doubles KV cache; the VRAM-derived
+  default context (262144 on 2 GPUs) is too large and MTP load fails. Set
+  `num_ctx` (e.g. 8192) in the request options. See "MTP passthrough" below.
+- **Multi-GPU device pinning**: works via `CUDA_VISIBLE_DEVICES` /
+  `HPCC_VISIBLE_DEVICES` set before `serve` (runtime honors both; selected cards
+  renumber to 0). Ollama's internal per-device filtering for a chosen subset is
+  driven by the scheduler; fine-grained pinning beyond the env vars is a
+  follow-up.
 - Cold model load can be slow on a busy host (page-cache/IO contention); warm
   loads are immediate.
-- macOS/Windows forms, registry online pull, and multimodal (mmproj) e2e are out
-  of scope / unverified (see README limitations).
+- macOS/Windows forms and registry online `pull` are out of scope (see README).
 
 ## Related skills
 
@@ -145,6 +163,29 @@ passed (not modified — the port stays zero-patch):
   the launcher detects password-like env vars; placeholder value, not a credential.
 
 ## Feature follow-ups (2026-12-21)
+
+### Multimodal (mmproj) support
+
+Vision works by creating the model with the main GGUF **and** the mmproj GGUF as
+two `FROM` lines, plus a `CAPABILITY vision` declaration (Ollama classifies the
+second GGUF as a projector layer by its metadata kind):
+
+```dockerfile
+FROM /path/to/Qwen3.5-2B-Q4_K_M.gguf
+FROM /path/to/mmproj-F16.gguf
+CAPABILITY vision
+```
+
+```bash
+ollama create qwen35-mm -f Modelfile
+```
+
+`ollama show` then lists a Projector layer. An image+text request is served by
+llama-server's mtmd loader (`mtmd_model_loader: has vision encoder`,
+`projector: qwen3vl_merger` in the log). Verified on real card with a 1×1 PNG.
+Note: declaring `CAPABILITY vision` alone is not enough — the projector layer
+must be present, otherwise llama-server throws "Multimodal data provided, but
+model does not support multimodal requests."
 
 ### FlashAttention via environment variable
 

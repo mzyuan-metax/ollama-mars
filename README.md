@@ -14,16 +14,19 @@ Ollama 是一个轻量级本地大模型运行框架:统一的模型管理(pull/
 - Ollama 全功能 CLI 与服务:`ollama serve` / `run` / `create` / `cp` / `rm` / `ps` 等
 - 原生 API(`/api/*`)与 OpenAI 兼容接口(`/v1/chat/completions` 等)
 - Mars GPU 推理:GPU 自动发现(经 ggml 后端探测)、显存感知调度、全层 offload
+- 多卡设备指定:`CUDA_VISIBLE_DEVICES` / `HPCC_VISIBLE_DEVICES`(运行时均支持)
 - CUDA graphs 解码加速(引擎侧默认启用,经 Ollama 路径实测生效)
 - MTP 投机解码:引擎支持 `--spec-type draft-mtp`(Qwen4-35B-A3B 实测生成提速约 24%;Ollama 侧透传见 AGENTS.md)
+- 多模态(图像)推理:主 GGUF + mmproj GGUF 一起 `ollama create`,图文请求实测通过
 - 离线模型供给:本地 GGUF 经 `ollama create` 导入(无需 registry 网络)
-- 真卡验证模型:Qwen3.5-2B(GGUF Q4_K_M,create → 生成 → OpenAI API 全链路)
+- 真卡验证模型:Qwen3.5-2B(GGUF Q4_K_M,create → 生成 → OpenAI API → 图文多模态全链路)
 
 **不支持 / 已知限制**:
 - macOS(Metal/MLX)与 Windows 形态不在范围(仅 Linux x86_64)
 - ollama.com registry 在线 `pull`(离线环境用本地 GGUF `create` 替代;compat 兼容层未启用)
 - 引擎侧限制继承自 llama.cpp-mars:FlashAttention 仅 f16×f16 KV、KV cache 固定 f16、无 VMM/NCCL
-- 多模态(mmproj)端到端未验证(引擎库已构建)
+- FlashAttention 不会自动开启(后端上报算力为 0),需 `OLLAMA_FLASH_ATTENTION=1` 手动开启
+- MTP 需显式设 `num_ctx`(默认上下文过大,双份 KV cache 会显存不足)
 
 **分支与版本特性**:
 
@@ -107,6 +110,7 @@ curl http://127.0.0.1:11434/v1/chat/completions \
 | `OLLAMA_NUM_PARALLEL` | 并发请求数 | `4` |
 | `OLLAMA_KEEP_ALIVE` | 模型在显存中的保留时间 | `10m` |
 | `OLLAMA_REMOTES` | 允许访问的远程模型主机,默认 `ollama.com` | 保持默认即可 |
+| `CUDA_VISIBLE_DEVICES` / `HPCC_VISIBLE_DEVICES` | 指定使用哪些 Mars GPU(两者均受运行时支持,效果相同);被选中的卡会重新编号为 0 | `0` 或 `1` |
 | `GGML_CUDA_DISABLE_GRAPHS` | 关闭 CUDA graphs(默认已启用) | `1` |
 | `GGML_CUDA_GRAPH_DEBUG` | 输出 CUDA graphs 调试日志(需配合 `-v`) | `1` |
 
@@ -130,6 +134,44 @@ curl http://127.0.0.1:11434/api/generate -d '{
 ```
 
 实测 Qwen4-35B-A3B Q4_K_M:tg 由 33.34 提升到 44.34 t/s(+33%)。仅对带 MTP 权重的模型有效(如 Qwen4-35B-A3B)。
+
+### 指定使用的 GPU
+
+默认所有 Mars GPU 都可见,由引擎自动切分模型层。如需只用某张卡,在启动 `serve` 前设置可见设备变量:
+
+```bash
+CUDA_VISIBLE_DEVICES=1 ~/ollama-mars/bin/ollama serve   # 只用物理第 1 张卡
+# 或 HPCC_VISIBLE_DEVICES=0 ...(两者效果相同,运行时均支持)
+```
+
+注意:被选中的卡会重新编号为 0(标准 visible-device 语义),这是正常现象。
+
+### 多模态(图像)推理
+
+视觉模型需把**主 GGUF 与 mmproj GGUF 一起**导入(两条 `FROM`),并声明 `CAPABILITY vision`:
+
+```dockerfile
+FROM /path/to/Qwen3.5-2B-Q4_K_M.gguf
+FROM /path/to/mmproj-F16.gguf
+CAPABILITY vision
+```
+
+```bash
+~/ollama-mars/bin/ollama create qwen35-mm -f Modelfile
+```
+
+导入后 `ollama show qwen35-mm` 会列出 Projector 层。之后即可发图文请求(图像用 base64):
+
+```bash
+curl http://127.0.0.1:11434/api/generate -d '{
+  "model": "qwen35-mm",
+  "prompt": "这张图里是什么?",
+  "images": ["<base64 图像>"],
+  "stream": false
+}'
+```
+
+OpenAI 兼容接口的 `messages` 里用 `image_url`(base64 data URL)同样可用。注意:只声明 `CAPABILITY vision` 而不带 mmproj 层会报 "model does not support multimodal requests"。
 
 ### 关于 `ollama pull`
 

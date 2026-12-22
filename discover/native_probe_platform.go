@@ -24,7 +24,7 @@ func ggmlDeviceTypeIntegrated(deviceType int32) bool {
 
 func ggmlProbeLibraryName(name string) string {
 	switch strings.ToLower(name) {
-	case "cuda":
+	case "cuda", "hpcc":
 		return "CUDA"
 	case "hip", "rocm":
 		return "ROCm"
