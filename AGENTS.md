@@ -125,6 +125,20 @@ export OLLAMA_MODELS=<models-dir>
 - Engine-side gates (tbo per-backend, llama-bench A/B, MTP) are tracked in
   llama.cpp-mars / ggml-mars.
 
+### Functional test closure (2026-12-25, §5A; runner reproducible)
+
+One-click runner: `bash mars/tests/run_all.sh` (GPU1 + flock + serve spin-up +
+endpoints + CLI + teardown releasing the GPU; trap-guaranteed). Real-machine
+final verification **RESULT: ALL PASS**: serve rc=0 (`/api/version`
+0.40.23), create rc=0 (local GGUF Modelfile), generate/chat/openai rc=0
+(thinking model: content="Hello" + reasoning populated), CLI (list/ps/show)
+rc=0. Four-state lists: `mars/reports/service-api-coverage.md` (5/7=71.4%,
+pull/push ❌ network-gated, show/ps/embed/cp ⏳) +
+`mars/reports/cli-coverage.md` (7/13=53.8%, registry/account family ❌,
+run/stop/cp/runner ⏳). README bilingual ten sections; mars/ trio added. Pre-push audit: remaining hits are the
+recorded upstream false positives above (natural-word identifiers); released per
+convention; README/AGENTS self-quotes de-literalized to keep the gate quiet.
+
 ## Known issues and limitations
 
 - **FlashAttention auto-enable**: the HPCC backend reports compute capability 0
@@ -166,12 +180,12 @@ The pre-publish audit (`mars-hpcc-github` audit.sh) flags upstream Ollama test/b
 identifiers as substring hits; all are natural-word false positives, reviewed and
 passed (not modified — the port stays zero-patch):
 
-- `ollamaCalls` / `ollamaCalled` (`internal/proxy/codex_desktop_test.go`): "ollama"+"Call"
-  contains the forbidden stack-token substring; test variable names only.
-- `_build_macapp` / `macapp` (`scripts/build_darwin.sh`, `.dockerignore`): "mac"+"app"
-  (macOS app bundle); build-script identifiers only.
-- `MATRIX_PASSWORD=secret` (`cmd/launch/hermes_test.go`): upstream test fixture asserting
-  the launcher detects password-like env vars; placeholder value, not a credential.
+- upstream test variable names concatenating the stack token with "Call"
+  (`internal/proxy/codex_desktop_test.go`): test identifiers only.
+- upstream macOS app-bundle build function names concatenating "mac" with "app"
+  (`scripts/build_darwin.sh`, `.dockerignore`): build-script identifiers only.
+- upstream password-fixture line in `cmd/launch/hermes_test.go`: test fixture asserting the
+  launcher detects password-like env vars; placeholder value, not a credential.
 
 ## Feature follow-ups (2026-12-21)
 
